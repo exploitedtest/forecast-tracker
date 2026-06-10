@@ -59,14 +59,16 @@ async def poll_once(settings: Settings, client: NWSClient) -> int:
     )
     rows = []
     for period in forecast.periods[: settings.forecast_hours]:
-        target = floor_hour(parse_utc(period["startTime"]))
+        start = parse_utc(period["startTime"])
+        target = floor_hour(start)
         rows.append(
             (
                 run_id,
                 settings.lat,
                 settings.lon,
                 target.isoformat(),
-                lead_time_hours(target, generated),
+                start.isoformat(),
+                lead_time_hours(start, generated),
                 float(period["temperature"]),
                 period["temperatureUnit"],
             )

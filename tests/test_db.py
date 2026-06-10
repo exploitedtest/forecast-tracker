@@ -27,6 +27,7 @@ def _insert_run(db_path, generated_at, retrieved_at, temp, payload=b"x"):
                 39.7456,
                 -97.0892,
                 "2026-06-10T18:00:00+00:00",
+                "2026-06-10T18:00:00+00:00",
                 30.0,
                 temp,
                 "F",
@@ -123,6 +124,7 @@ def test_offset_target_hour_can_be_queried_with_equivalent_utc(tmp_path):
                 39.7456,
                 -97.0892,
                 "2026-06-10T13:00:00-05:00",
+                "2026-06-10T13:00:00-05:00",
                 30.0,
                 82.0,
                 "F",
@@ -175,6 +177,7 @@ def test_naive_timestamps_raise_value_error(tmp_path):
                     39.7456,
                     -97.0892,
                     "2026-06-10T18:00:00",
+                    "2026-06-10T18:00:00",
                     30.0,
                     82.0,
                     "F",
@@ -184,6 +187,55 @@ def test_naive_timestamps_raise_value_error(tmp_path):
 
     with pytest.raises(ValueError):
         db.query_extremes(db_path, 39.7456, -97.0892, "2026-06-10T18:00:00")
+
+
+def test_partial_period_keeps_exact_start_and_floored_bucket(tmp_path):
+    db_path = str(tmp_path / "test.db")
+    db.init_db(db_path)
+
+    run_id = db.insert_poll_run(
+        db_path,
+        source_type="nws_hourly_forecast",
+        lat=39.7456,
+        lon=-97.0892,
+        retrieved_at="2026-06-10T18:40:00+00:00",
+        forecast_generated_at="2026-06-10T18:35:00+00:00",
+        grid_ref="TOP/32,81",
+        payload_hash="abc",
+        raw_payload=b"x",
+    )
+    # A partial first period: starts mid-hour, filed under the containing hour.
+    db.insert_forecasts(
+        db_path,
+        [
+            (
+                run_id,
+                39.7456,
+                -97.0892,
+                "2026-06-10T18:00:00+00:00",
+                "2026-06-10T13:40:00-05:00",  # offset form of 18:40 UTC
+                0.08,
+                75.0,
+                "F",
+            )
+        ],
+    )
+
+    with sqlite3.connect(db_path) as conn:
+        target_hour, period_start = conn.execute(
+            "SELECT target_hour, period_start FROM forecasts WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+
+    assert target_hour == "2026-06-10T18:00:00+00:00"
+    assert period_start == "2026-06-10T18:40:00+00:00"  # canonical UTC, full precision
+
+    # Partial periods are identifiable in SQL without touching raw payloads.
+    with sqlite3.connect(db_path) as conn:
+        (partial_count,) = conn.execute(
+            "SELECT COUNT(*) FROM forecasts WHERE period_start != target_hour"
+        ).fetchone()
+    assert partial_count == 1
 
 
 def test_forecast_run_id_enforces_foreign_key(tmp_path):
@@ -198,6 +250,7 @@ def test_forecast_run_id_enforces_foreign_key(tmp_path):
                     999,
                     39.7456,
                     -97.0892,
+                    "2026-06-10T18:00:00+00:00",
                     "2026-06-10T18:00:00+00:00",
                     30.0,
                     82.0,

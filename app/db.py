@@ -21,12 +21,15 @@ CREATE TABLE IF NOT EXISTS forecasts (
     run_id INTEGER NOT NULL REFERENCES poll_runs(run_id),
     lat REAL NOT NULL,
     lon REAL NOT NULL,
-    target_hour TEXT NOT NULL,            -- UTC hour the forecast applies to (ISO 8601)
-    lead_time_hours REAL NOT NULL,        -- target_hour minus forecast generation time
+    target_hour TEXT NOT NULL,            -- UTC bucket hour the row is filed under (ISO 8601)
+    period_start TEXT NOT NULL,           -- provider's exact period start (ISO 8601, UTC)
+                                          -- May differ from target_hour for partial first periods.
+    lead_time_hours REAL NOT NULL,        -- period_start minus forecast generation time
     temperature REAL NOT NULL,
     unit TEXT NOT NULL
 );
 
+-- Intentionally non-unique: snapshots accumulate one row per poll per hour.
 CREATE INDEX IF NOT EXISTS idx_forecasts_lookup
     ON forecasts (lat, lon, target_hour);
 """
@@ -100,24 +103,27 @@ def insert_poll_run(
 
 
 def insert_forecasts(db_path: str, rows: list[tuple]) -> None:
-    """Insert (run_id, lat, lon, target_hour, lead_time_hours, temperature, unit) rows."""
+    """Insert (run_id, lat, lon, target_hour, period_start, lead_time_hours,
+    temperature, unit) rows."""
     normalized_rows = [
         (
             run_id,
             lat,
             lon,
             _canonical_utc_iso(target_hour),
+            _canonical_utc_iso(period_start),
             lead_time_hours,
             temperature,
             unit,
         )
-        for run_id, lat, lon, target_hour, lead_time_hours, temperature, unit in rows
+        for run_id, lat, lon, target_hour, period_start, lead_time_hours,
+        temperature, unit in rows
     ]
     with closing(_connect(db_path)) as conn, conn:
         conn.executemany(
-            "INSERT INTO forecasts (run_id, lat, lon, target_hour,"
+            "INSERT INTO forecasts (run_id, lat, lon, target_hour, period_start,"
             " lead_time_hours, temperature, unit)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             normalized_rows,
         )
 

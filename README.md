@@ -26,8 +26,23 @@ given UTC date and hour.
 poll_runs    one row per fetch: source_type, lat, lon, retrieved_at,
              forecast_generated_at, grid_ref, payload_hash, raw_payload (gzip blob)
 forecasts    one row per (run, target hour): run_id, lat, lon, target_hour (UTC),
-             lead_time_hours, temperature, unit
+             period_start (UTC), lead_time_hours, temperature, unit
 ```
+
+The four timestamps split by whose clock they're on. `poll_runs` describes the
+observation event: `retrieved_at` is our clock (when we fetched the snapshot)
+and `forecast_generated_at` is the provider's (when NWS computed the forecast).
+`forecasts` describes the predicted future, entirely on the provider's hour
+grid: `period_start` is the period's exact `startTime` as NWS stated it
+(normalized to UTC), and `target_hour` is that value floored to the top of the
+hour — the bucket the extremes query groups on. The two differ only for a
+partial first period, which NWS trims to start mid-hour.
+
+`lead_time_hours` is `period_start - forecast_generated_at`: a difference of
+provider timestamps only, so our polling cadence cannot distort it. The one
+exception: if a source omits its generation timestamp, `retrieved_at` is used
+as the fallback generation time, letting our clock into lead time for those
+rows.
 
 The raw payload is stored verbatim so the derived `forecasts` table can be rebuilt
 or extended later (new fields, parsing fixes) without losing history — you can't
@@ -47,10 +62,13 @@ re-poll the past.
 }
 ```
 
-Environment variable overrides:
+An optional `db_path` key sets the SQLite file path (default
+`data/forecasts.db`).
+
+Environment variable overrides (take precedence over `config.json`):
 
 - `POLL_INTERVAL_MINUTES` — polling interval
-- `DB_PATH` — SQLite file path (default `data/forecasts.db`)
+- `DB_PATH` — SQLite file path
 
 ## Build and run
 
@@ -165,8 +183,15 @@ this metadata is sketched under future work below.
    (weather.gov's own precision) at every boundary — config load, storage, query —
    so comparisons are consistent.
 4. **Hours are UTC.** weather.gov returns period start times with a local UTC
-   offset; these are normalized to top-of-hour UTC at write. The query endpoint's
-   `date` and `hour` are interpreted as UTC, per the spec.
+   offset; these are normalized to UTC at write. Each row stores both the
+   provider's exact `period_start` and a `target_hour` floored to the top of
+   the containing hour, which is the bucket the extremes query groups on.
+   Flooring (not rounding) is deliberate: periods are intervals, so a period
+   starting mid-hour belongs to the hour that contains it — rounding would
+   file the tail of one hour under the next, mixing two intervals in one
+   bucket. The first period of a fetch can start mid-hour; such partial
+   periods are identifiable as `period_start != target_hour`. The query
+   endpoint's `date` and `hour` are interpreted as UTC, per the spec.
 5. **Temperature units.** Stored and echoed, not converted; min/max aggregation
    assumes a consistent unit per location.
 6. **"Next 72 hours" = first 72 hourly periods** returned by the forecast
@@ -179,6 +204,8 @@ this metadata is sketched under future work below.
 8. **Lead times can be slightly negative** for the first period: NWS sometimes
    generates a forecast a few minutes into the hour it starts with. Left as-is
    rather than clamped, since it reflects how the provider stamps its output.
+   Lead time is measured from generation time to the exact `period_start`,
+   not the floored bucket hour, so it is unaffected by bucketing.
 9. **SQLite, accessed synchronously.** Writes are small and reads are indexed
    aggregates; WAL mode keeps the poller and API from contending.
 10. **Failure handling favors self-healing.** NWS calls retry transient transport
