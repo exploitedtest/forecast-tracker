@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 
 from app.config import normalize_coord
-from app.poller import floor_hour, lead_time_hours, parse_utc
+from app import poller
+from app.poller import floor_hour, jittered_interval_seconds, lead_time_hours, parse_utc
 
 
 def test_normalize_coord_accepts_strings_and_rounds():
@@ -24,3 +25,13 @@ def test_lead_time_hours():
     generated = parse_utc("2026-06-09T12:00:00+00:00")
     target = parse_utc("2026-06-10T18:00:00+00:00")
     assert lead_time_hours(target, generated) == 30.0
+
+
+def test_jittered_interval_seconds_adds_bounded_jitter(monkeypatch):
+    monkeypatch.setattr(poller.random, "uniform", lambda low, high: high)
+    assert jittered_interval_seconds(600) == 660.0
+
+    monkeypatch.setattr(poller.random, "uniform", lambda low, high: low)
+    assert jittered_interval_seconds(600) == 540.0
+
+    assert jittered_interval_seconds(0) == 0.0

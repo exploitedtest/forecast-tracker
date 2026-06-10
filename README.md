@@ -6,8 +6,10 @@ given UTC date and hour.
 
 ## How it works
 
-- On startup, and every `poll_interval_minutes` thereafter (default 60), the service
-  fetches the hourly forecast for the configured location from the weather.gov API.
+- On startup, and roughly every `poll_interval_minutes` thereafter (default 60),
+  the service fetches the hourly forecast for the configured location from the
+  weather.gov API. Poll sleeps include +/- 10% jitter so repeated runs do not
+  synchronize exactly.
 - Each fetch is recorded as a **poll run**: the raw response body (gzip-compressed,
   ~4 KB), a content hash, the provider's forecast generation timestamp
   (`generatedAt`), the grid cell that served the forecast, and a `source_type` tag.
@@ -164,8 +166,15 @@ this metadata is sketched under future work below.
    rather than clamped, since it reflects how the provider stamps its output.
 9. **SQLite, accessed synchronously.** Writes are small and reads are indexed
    aggregates; WAL mode keeps the poller and API from contending.
-10. **Failure handling favors self-healing.** A failed poll logs and retries next
-    interval; the cached gridpoint URL re-resolves if it starts failing.
+10. **Failure handling favors self-healing.** NWS calls retry transient transport
+    errors, rate limits, and server errors with randomized exponential backoff.
+    If a poll still fails, it logs and retries on the next jittered interval. The
+    gridpoint URL is resolved on each poll.
+11. **Retry implementation.** Tenacity was chosen after checking the official
+    docs: it supports async retrying, stop conditions, exponential waits, random
+    exponential jitter, and retrying coroutine-based code, which fits this
+    service better than hand-rolling a tiny retry contraption with a fake
+    mustache. Source: [Tenacity documentation](https://tenacity.readthedocs.io/en/latest/).
 
 ## Nice to have (cut for time)
 

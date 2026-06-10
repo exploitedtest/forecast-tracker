@@ -2,6 +2,7 @@ import asyncio
 import gzip
 import hashlib
 import logging
+import random
 from datetime import datetime, timedelta, timezone
 
 from . import db
@@ -9,6 +10,7 @@ from .config import Settings
 from .nws import NWSClient
 
 log = logging.getLogger(__name__)
+POLL_INTERVAL_JITTER_RATIO = 0.10
 
 
 def parse_utc(timestamp: str) -> datetime:
@@ -23,6 +25,14 @@ def floor_hour(dt: datetime) -> datetime:
 def lead_time_hours(target: datetime, generated: datetime) -> float:
     """Forecast horizon: how far ahead of generation time the target hour is."""
     return round((target - generated).total_seconds() / 3600, 2)
+
+
+def jittered_interval_seconds(interval_seconds: int) -> float:
+    if interval_seconds <= 0:
+        return 0.0
+
+    jitter = interval_seconds * POLL_INTERVAL_JITTER_RATIO
+    return max(1.0, interval_seconds + random.uniform(-jitter, jitter))
 
 
 async def poll_once(settings: Settings, client: NWSClient) -> int:
@@ -84,4 +94,4 @@ async def poll_forever(settings: Settings) -> None:
             )
         except Exception:
             log.exception("Forecast poll failed; will retry next interval")
-        await asyncio.sleep(interval_seconds)
+        await asyncio.sleep(jittered_interval_seconds(interval_seconds))
