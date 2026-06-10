@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+from collections.abc import Awaitable, Callable
 import hashlib
 import logging
 import random
@@ -75,7 +76,10 @@ async def poll_once(settings: Settings, client: NWSClient) -> int:
     return len(rows)
 
 
-async def poll_forever(settings: Settings) -> None:
+async def poll_forever(
+    settings: Settings,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
     client = NWSClient(settings.lat, settings.lon)
     interval_seconds = settings.poll_interval_minutes * 60
 
@@ -88,4 +92,4 @@ async def poll_forever(settings: Settings) -> None:
             )
         except Exception:
             log.exception("Forecast poll failed; will retry next interval")
-        await asyncio.sleep(jittered_interval_seconds(interval_seconds))
+        await sleep(jittered_interval_seconds(interval_seconds))

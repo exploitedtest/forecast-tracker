@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Query
@@ -21,8 +21,12 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
 
     poll_task = asyncio.create_task(poller.poll_forever(settings))
-    yield
-    poll_task.cancel()
+    try:
+        yield
+    finally:
+        poll_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await poll_task
 
 
 app = FastAPI(title="Forecast Tracker", lifespan=lifespan)
