@@ -1,3 +1,4 @@
+"""weather.gov API client with retrying fetch of hourly forecasts."""
 import asyncio
 from dataclasses import dataclass
 import logging
@@ -17,9 +18,9 @@ NWS_RETRY_ATTEMPTS = 3
 NWS_RETRY_MAX_WAIT_SECONDS = 30
 log = logging.getLogger(__name__)
 
-# weather.gov requires a User-Agent identifying the application, ideally with
-# contact info so NWS can reach out before blocking abusive traffic.
 def build_headers(contact_email: str | None = None) -> dict[str, str]:
+    """weather.gov requires a User-Agent identifying the application, ideally
+    with contact info so NWS can reach out before blocking abusive traffic."""
     contact = f" ({contact_email})" if contact_email else ""
     return {
         "User-Agent": f"forecast-tracker{contact}",
@@ -94,11 +95,8 @@ class NWSClient:
         self.headers = build_headers(contact_email)
 
     async def fetch_hourly(self) -> HourlyForecast:
-        # The client is deliberately per-poll: polls are spaced far enough
-        # apart that any keep-alive connection would expire between them, so
-        # a long-lived client buys nothing. The two requests within a poll
-        # (points resolution + hourly fetch) already share this client's
-        # connection pool.
+        # Client is per-poll: keep-alive connections would expire between
+        # polls anyway, and the two requests within a poll share its pool.
         async with httpx.AsyncClient(headers=self.headers, timeout=30) as client:
             hourly_url = await _resolve_hourly_url(client, self.lat, self.lon)
 

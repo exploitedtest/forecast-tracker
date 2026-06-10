@@ -1,3 +1,4 @@
+"""SQLite persistence for poll runs and extracted hourly forecasts."""
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -100,6 +101,17 @@ def insert_poll_run(
             ),
         )
         return cursor.lastrowid
+
+
+def latest_retrieved_at(db_path: str, lat: float, lon: float) -> str | None:
+    """Most recent retrieved_at (our clock, not the provider's) for a
+    location, or None if it has never been polled."""
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT MAX(retrieved_at) FROM poll_runs WHERE lat = ? AND lon = ?",
+            (lat, lon),
+        ).fetchone()
+    return row[0]
 
 
 def insert_forecasts(db_path: str, rows: list[tuple]) -> None:

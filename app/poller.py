@@ -1,3 +1,4 @@
+"""Background polling loop: fetch forecasts on an interval and store them."""
 import asyncio
 import gzip
 from collections.abc import Awaitable, Callable
@@ -37,6 +38,8 @@ def jittered_interval_seconds(interval_seconds: int) -> float:
 
 
 async def poll_once(settings: Settings, client: NWSClient) -> int:
+    """Fetch one forecast snapshot, store the poll run and its extracted
+    hourly rows, and return the number of rows stored."""
     forecast = await client.fetch_hourly()
     retrieved_at = datetime.now(timezone.utc)
 
@@ -82,10 +85,30 @@ async def poll_forever(
     settings: Settings,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
+    """Poll on a jittered interval until cancelled; resumes the cadence from
+    the last stored poll after a restart."""
     client = NWSClient(
         settings.lat, settings.lon, contact_email=settings.user_agent_email
     )
     interval_seconds = settings.poll_interval_minutes * 60
+
+    # Resume cadence across restarts, measured against retrieved_at (our
+    # clock, not the provider's). Capped at one interval to tolerate a
+    # stored timestamp in the future (clock skew).
+    last_retrieved = db.latest_retrieved_at(
+        settings.db_path, settings.lat, settings.lon
+    )
+    if last_retrieved is not None:
+        elapsed = (
+            datetime.now(timezone.utc) - parse_utc(last_retrieved)
+        ).total_seconds()
+        remaining = min(interval_seconds - elapsed, interval_seconds)
+        if remaining > 0:
+            log.info(
+                "Last poll was %.0fs ago; delaying first poll %.0fs to keep cadence",
+                elapsed, remaining,
+            )
+            await sleep(remaining)
 
     while True:
         try:

@@ -1,3 +1,4 @@
+"""FastAPI app: query API plus the background poller's lifecycle."""
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
