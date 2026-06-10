@@ -1,2 +1,190 @@
-# forecast-tracker
-Tracks how weather.gov forecasts for a single location change over time, and exposes an API to query the highest and lowest forecast recorded for a given UTC date and hour, 72hr window.
+# Forecast Tracker
+
+Tracks how weather.gov hourly temperature forecasts for a single location change over
+time, and exposes an API to query the highest and lowest forecast recorded for a
+given UTC date and hour.
+
+## How it works
+
+- On startup, and every `poll_interval_minutes` thereafter (default 60), the service
+  fetches the hourly forecast for the configured location from the weather.gov API.
+- Each fetch is recorded as a **poll run**: the raw response body (gzip-compressed,
+  ~4 KB), a content hash, the provider's forecast generation timestamp
+  (`generatedAt`), the grid cell that served the forecast, and a `source_type` tag.
+- The next 72 hourly temperature forecasts are extracted into a `forecasts` table,
+  each row carrying its **lead time** (hours between forecast generation and the
+  target hour). Snapshots are append-only; the same target hour accumulates one row
+  per poll, which is what lets us see forecast variation.
+- `GET /forecasts/extremes` returns the min/max temperature recorded for a
+  location + UTC date + hour.
+
+## Data model
+
+```
+poll_runs    one row per fetch: source_type, lat, lon, retrieved_at,
+             forecast_generated_at, grid_ref, payload_hash, raw_payload (gzip blob)
+forecasts    one row per (run, target hour): run_id, lat, lon, target_hour (UTC),
+             lead_time_hours, temperature, unit
+```
+
+The raw payload is stored verbatim so the derived `forecasts` table can be rebuilt
+or extended later (new fields, parsing fixes) without losing history — you can't
+re-poll the past.
+
+## Configuration
+
+`config.json` (path overridable via `CONFIG_PATH`):
+
+```json
+{
+  "location": {
+    "lat": "39.7456",
+    "lon": "-97.0892"
+  },
+  "poll_interval_minutes": 60
+}
+```
+
+Environment variable overrides:
+
+- `POLL_INTERVAL_MINUTES` — polling interval
+- `DB_PATH` — SQLite file path (default `data/forecasts.db`)
+- `RETENTION_DAYS` — prune poll runs older than this after each poll
+  (default 30; `0` keeps everything)
+
+## Build and run
+
+With Docker Compose (recommended):
+
+```sh
+docker compose up --build
+```
+
+The API is served on http://localhost:8000. The SQLite database is bind-mounted to
+`./data` so it persists across container restarts, the container restarts
+automatically unless stopped, a healthcheck polls `/health`, and container logs are
+capped at 3 x 10 MB.
+
+Or with plain Docker:
+
+```sh
+docker build -t forecast-tracker .
+docker run --rm -p 8000:8000 -v "$(pwd)/data:/app/data" forecast-tracker
+```
+
+To poll faster while testing:
+
+```sh
+POLL_INTERVAL_MINUTES=1 docker compose up --build
+```
+
+### Storage footprint
+
+At the default hourly interval, one location stores 24 poll runs/day: ~100 KB/day of
+compressed raw payloads plus ~1,700 small forecast rows/day. Runs older than
+`RETENTION_DAYS` (default 30, `0` disables) are pruned after each poll, so the
+database plateaus around a few MB; freed SQLite pages are reused rather than
+returned to the filesystem, which is sufficient to bound growth. A week of
+unpruned data is under 1 MB regardless.
+
+## Querying
+
+```sh
+curl "http://localhost:8000/forecasts/extremes?lat=39.7456&lon=-97.0892&date=2026-06-10&hour=18"
+```
+
+Response:
+
+```json
+{
+  "location": {"lat": 39.7456, "lon": -97.0892},
+  "target_hour_utc": "2026-06-10T18:00:00+00:00",
+  "highest": 84.0,
+  "lowest": 81.0,
+  "unit": "F",
+  "samples": 5,
+  "polls": 9
+}
+```
+
+- `polls` — total snapshots stored that cover this hour
+- `samples` — distinct provider forecast generations among them, i.e. how many
+  times weather.gov actually revised this hour's forecast while we watched
+
+Repeated polls of an unchanged forecast carry identical temperatures, so they
+can't skew min/max — there's no need to deduplicate for the extremes themselves.
+The two counts are reported because their ratio is the provider's effective
+update cadence, which is free to expose. A non-matching lat/lon returns 400;
+a matching location with no recorded data for the date/hour returns 404.
+A health check is available at `GET /health`.
+
+## Running tests
+
+```sh
+pip install -r requirements.txt pytest
+python -m pytest
+```
+
+## A note on grid-based forecasts
+
+A weather.gov forecast for a lat/lon is not really a forecast for that point: the
+`/points` endpoint snaps coordinates to a cell in a ~2.5 km grid owned by one
+Weather Forecast Office, and the forecast describes that cell — a smoothed, areal
+value whose representativeness depends on what's inside the cell (flat prairie
+vs. 800 m of relief vs. half land / half ocean). Two points 100 m apart can
+straddle a cell boundary and get different forecasts; two points 2 km apart can
+get identical ones. Grid assignments can also be revised by NWS over time, which
+is why `grid_ref` is recorded on every poll run: a reassignment shows up as a
+visible discontinuity in the data to segment on, rather than silently splicing
+two cells' histories into one series. Scoring per-observation confidence from
+this metadata is sketched under future work below.
+
+## Assumptions
+
+1. **Single tracked location.** The configuration in the spec uses a single
+   `location` object rather than a list, so the service tracks one
+   latitude/longitude pair.
+2. **The query endpoint only serves recorded data.** It does not fetch from
+   weather.gov on demand.
+3. **Coordinate matching.** Coordinates are parsed and rounded to 4 decimal places
+   (weather.gov's own precision) at every boundary — config load, storage, query —
+   so comparisons are consistent.
+4. **Hours are UTC.** weather.gov returns period start times with a local UTC
+   offset; these are normalized to top-of-hour UTC at write. The query endpoint's
+   `date` and `hour` are interpreted as UTC, per the spec.
+5. **Temperature units.** Stored and echoed, not converted; min/max aggregation
+   assumes a consistent unit per location.
+6. **"Next 72 hours" = first 72 hourly periods** returned by the forecast
+   endpoint (weather.gov returns ~156).
+7. **Append-only, raw-first.** Every poll stores the full raw payload plus
+   derived rows even if the provider hasn't updated — "no update" is itself an
+   observation, and storage is cheap at this scale.
+8. **Lead times can be slightly negative** for the first period: NWS sometimes
+   generates a forecast a few minutes into the hour it starts with. Left as-is
+   rather than clamped, since it reflects how the provider stamps its output.
+9. **SQLite, accessed synchronously.** Writes are small and reads are indexed
+   aggregates; WAL mode keeps the poller and API from contending.
+10. **Failure handling favors self-healing.** A failed poll logs and retries next
+    interval; the cached gridpoint URL re-resolves if it starts failing.
+
+## Nice to have (cut for time)
+
+- **Backfill script** — the payoff of storing raw payloads: a small
+  `python -m app.backfill` that truncates and re-derives the `forecasts` table
+  from blobs when the parser or schema changes. The data model supports it; the
+  script itself was cut.
+- **Multiple locations** — a `locations` table with surrogate keys (ending the
+  float-equality matching), config accepting a list, one poll task per location.
+- **Dedupe toggle on the endpoint** — min/max are invariant under deduplication,
+  so it's only useful if other aggregations (mean, variance of revisions) are
+  added.
+- **Ground-truth observations and accuracy scoring** — ingest station
+  observations as a second `source_type`, then score forecast error by lead
+  time, revision churn, and bias. Confidence scores would live in a separate
+  table keyed by `(run_id, scorer_version)` so they stay recomputable from raw
+  payloads as the scorer improves.
+- **Tiered retention** — current pruning drops whole runs after N days; a
+  long-running deployment would keep derived rows or rollups longer than raw
+  blobs, and VACUUM or auto_vacuum if reclaiming file space ever matters.
+- **Schema migrations** — schema is create-if-not-exists only; delete
+  `data/forecasts.db` from a previous version rather than migrating.
