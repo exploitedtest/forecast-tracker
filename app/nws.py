@@ -17,11 +17,14 @@ NWS_RETRY_ATTEMPTS = 3
 NWS_RETRY_MAX_WAIT_SECONDS = 30
 log = logging.getLogger(__name__)
 
-# weather.gov requires a User-Agent identifying the application.
-HEADERS = {
-    "User-Agent": "forecast-tracker (senior SWE take-home exercise)",
-    "Accept": "application/geo+json",
-}
+# weather.gov requires a User-Agent identifying the application, ideally with
+# contact info so NWS can reach out before blocking abusive traffic.
+def build_headers(contact_email: str | None = None) -> dict[str, str]:
+    contact = f" ({contact_email})" if contact_email else ""
+    return {
+        "User-Agent": f"forecast-tracker{contact}",
+        "Accept": "application/geo+json",
+    }
 
 
 @dataclass
@@ -85,12 +88,18 @@ class NWSClient:
     reassignment is visible in the data rather than silent.
     """
 
-    def __init__(self, lat: float, lon: float):
+    def __init__(self, lat: float, lon: float, contact_email: str | None = None):
         self.lat = lat
         self.lon = lon
+        self.headers = build_headers(contact_email)
 
     async def fetch_hourly(self) -> HourlyForecast:
-        async with httpx.AsyncClient(headers=HEADERS, timeout=30) as client:
+        # The client is deliberately per-poll: polls are spaced far enough
+        # apart that any keep-alive connection would expire between them, so
+        # a long-lived client buys nothing. The two requests within a poll
+        # (points resolution + hourly fetch) already share this client's
+        # connection pool.
+        async with httpx.AsyncClient(headers=self.headers, timeout=30) as client:
             hourly_url = await _resolve_hourly_url(client, self.lat, self.lon)
 
             resp = await _get_with_retries(client, hourly_url)

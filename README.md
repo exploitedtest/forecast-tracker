@@ -69,6 +69,12 @@ Environment variable overrides (take precedence over `config.json`):
 
 - `POLL_INTERVAL_MINUTES` — polling interval
 - `DB_PATH` — SQLite file path
+- `NWS_USER_AGENT_EMAIL` — contact email included in the weather.gov
+  User-Agent header. NWS asks for contact info so they can reach you before
+  blocking abusive traffic. Optional; if unset, the UA identifies the app
+  without contact info. Kept out of code and `config.json` so it isn't
+  committed — copy `sample.env` to `.env` (gitignored; docker compose reads
+  it automatically) and fill it in.
 
 ## Build and run
 
@@ -99,6 +105,29 @@ To poll faster while testing:
 ```sh
 POLL_INTERVAL_MINUTES=1 docker compose up --build
 ```
+
+### Manual verification
+
+Run with a tight interval (above) for a few minutes, then inspect the
+bind-mounted database directly — no seed data needed; a few minutes of real
+polling produces real payloads, real `generatedAt` stamps, and usually a real
+partial first period:
+
+```sh
+# one row per poll
+sqlite3 data/forecasts.db "SELECT run_id, retrieved_at, forecast_generated_at, grid_ref FROM poll_runs;"
+
+# partial first periods: provider's exact start vs. the floored bucket hour
+sqlite3 data/forecasts.db "SELECT run_id, target_hour, period_start, lead_time_hours, temperature
+                           FROM forecasts WHERE period_start != target_hour;"
+
+# pick an hour several polls covered, then query the API
+curl "http://localhost:8000/forecasts/extremes?lat=39.7456&lon=-97.0892&date=$(date -u +%F)&hour=20"
+```
+
+With one-minute polling, expect `polls` to climb with every fetch while
+`samples` stays put until NWS actually publishes a new forecast generation —
+a live demonstration of the two counts.
 
 ### Storage footprint
 

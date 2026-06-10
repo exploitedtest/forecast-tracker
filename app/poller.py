@@ -82,7 +82,9 @@ async def poll_forever(
     settings: Settings,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
-    client = NWSClient(settings.lat, settings.lon)
+    client = NWSClient(
+        settings.lat, settings.lon, contact_email=settings.user_agent_email
+    )
     interval_seconds = settings.poll_interval_minutes * 60
 
     while True:

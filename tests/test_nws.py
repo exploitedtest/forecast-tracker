@@ -23,6 +23,18 @@ async def _no_sleep(seconds):
     pass
 
 
+def test_user_agent_includes_contact_email_when_configured():
+    headers = nws.build_headers("ops@example.com")
+    assert headers["User-Agent"] == "forecast-tracker (ops@example.com)"
+
+    headers = nws.build_headers(None)
+    assert headers["User-Agent"] == "forecast-tracker"
+
+    client = nws.NWSClient(39.7456, -97.0892, contact_email="ops@example.com")
+    assert client.headers["User-Agent"] == "forecast-tracker (ops@example.com)"
+    assert client.headers["Accept"] == "application/geo+json"
+
+
 def test_fetch_hourly_resolves_grid_url_before_each_poll(monkeypatch):
     old_url = f"{nws.BASE_URL}/gridpoints/TOP/32,81/forecast/hourly"
     new_url = f"{nws.BASE_URL}/gridpoints/EAX/10,20/forecast/hourly"

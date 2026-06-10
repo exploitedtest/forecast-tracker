@@ -10,6 +10,7 @@ class Settings:
     poll_interval_minutes: int
     db_path: str
     forecast_hours: int = 72
+    user_agent_email: str | None = None
 
 
 def normalize_coord(value) -> float:
@@ -34,4 +35,5 @@ def load_settings() -> Settings:
             os.environ.get("POLL_INTERVAL_MINUTES", cfg.get("poll_interval_minutes", 60))
         ),
         db_path=os.environ.get("DB_PATH", cfg.get("db_path", "data/forecasts.db")),
+        user_agent_email=os.environ.get("NWS_USER_AGENT_EMAIL") or None,
     )
