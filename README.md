@@ -51,10 +51,12 @@ Environment variable overrides:
 
 - `POLL_INTERVAL_MINUTES` — polling interval
 - `DB_PATH` — SQLite file path (default `data/forecasts.db`)
-- `RETENTION_DAYS` — prune poll runs older than this after each poll
-  (default 30; `0` keeps everything)
 
 ## Build and run
+
+Dependencies are managed with `uv`. `pyproject.toml` is the source of truth and
+`uv.lock` is committed so local installs and Docker builds resolve the same
+package graph.
 
 With Docker Compose (recommended):
 
@@ -83,11 +85,10 @@ POLL_INTERVAL_MINUTES=1 docker compose up --build
 ### Storage footprint
 
 At the default hourly interval, one location stores 24 poll runs/day: ~100 KB/day of
-compressed raw payloads plus ~1,700 small forecast rows/day. Runs older than
-`RETENTION_DAYS` (default 30, `0` disables) are pruned after each poll, so the
-database plateaus around a few MB; freed SQLite pages are reused rather than
-returned to the filesystem, which is sufficient to bound growth. A week of
-unpruned data is under 1 MB regardless.
+compressed raw payloads plus ~1,700 small forecast rows/day. Snapshots are
+retained indefinitely for auditability and implementation simplicity; at this
+scale the storage curve is tiny enough that cleanup would add more machinery
+than value. A week of data is under 1 MB, and a month is only a few MB.
 
 ## Querying
 
@@ -123,9 +124,21 @@ A health check is available at `GET /health`.
 ## Running tests
 
 ```sh
-pip install -r requirements.txt pytest
-python -m pytest
+uv sync
+uv run pytest -q
 ```
+
+Dependency maintenance:
+
+```sh
+uv add package-name
+uv add --dev package-name
+uv lock
+```
+
+The Docker image installs production dependencies only with
+`uv sync --locked --no-dev --no-install-project`, so dev tools such as `pytest`
+are not present in the runtime image.
 
 ## A note on grid-based forecasts
 
@@ -160,7 +173,9 @@ this metadata is sketched under future work below.
    endpoint (weather.gov returns ~156).
 7. **Append-only, raw-first.** Every poll stores the full raw payload plus
    derived rows even if the provider hasn't updated — "no update" is itself an
-   observation, and storage is cheap at this scale.
+   observation. Rows are retained indefinitely for this challenge because
+   storage is cheap at this scale and auditability is more useful than a tiny
+   cleanup feature.
 8. **Lead times can be slightly negative** for the first period: NWS sometimes
    generates a forecast a few minutes into the hour it starts with. Left as-is
    rather than clamped, since it reflects how the provider stamps its output.
@@ -192,8 +207,9 @@ this metadata is sketched under future work below.
   time, revision churn, and bias. Confidence scores would live in a separate
   table keyed by `(run_id, scorer_version)` so they stay recomputable from raw
   payloads as the scorer improves.
-- **Tiered retention** — current pruning drops whole runs after N days; a
-  long-running deployment would keep derived rows or rollups longer than raw
-  blobs, and VACUUM or auto_vacuum if reclaiming file space ever matters.
+- **Production retention policy** — a long-running deployment could add explicit
+  retention or rollups if storage, privacy, or operational requirements justify
+  it. The challenge version keeps all snapshots so the history stays simple and
+  auditable.
 - **Schema migrations** — schema is create-if-not-exists only; delete
   `data/forecasts.db` from a previous version rather than migrating.

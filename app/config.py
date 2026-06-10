@@ -9,7 +9,6 @@ class Settings:
     lon: float
     poll_interval_minutes: int
     db_path: str
-    retention_days: int = 30   # 0 disables pruning
     forecast_hours: int = 72
 
 
@@ -35,7 +34,4 @@ def load_settings() -> Settings:
             os.environ.get("POLL_INTERVAL_MINUTES", cfg.get("poll_interval_minutes", 60))
         ),
         db_path=os.environ.get("DB_PATH", cfg.get("db_path", "data/forecasts.db")),
-        retention_days=int(
-            os.environ.get("RETENTION_DAYS", cfg.get("retention_days", 30))
-        ),
     )

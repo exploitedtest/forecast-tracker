@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = """
@@ -33,8 +34,25 @@ CREATE INDEX IF NOT EXISTS idx_forecasts_lookup
 
 def _connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
+
+
+def _canonical_utc_iso(value: datetime | str) -> str:
+    """Normalize aware datetimes/ISO timestamps to canonical UTC seconds."""
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        normalized = value.replace("Z", "+00:00") if value.endswith("Z") else value
+        dt = datetime.fromisoformat(normalized)
+    else:
+        raise TypeError("timestamp must be an aware datetime or ISO string")
+
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError("timestamp must include a UTC offset")
+
+    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 
 def init_db(db_path: str) -> None:
@@ -49,35 +67,64 @@ def insert_poll_run(
     source_type: str,
     lat: float,
     lon: float,
-    retrieved_at: str,
-    forecast_generated_at: str | None,
+    retrieved_at: datetime | str,
+    forecast_generated_at: datetime | str | None,
     grid_ref: str | None,
     payload_hash: str,
     raw_payload: bytes,
 ) -> int:
+    retrieved_at_utc = _canonical_utc_iso(retrieved_at)
+    forecast_generated_at_utc = (
+        _canonical_utc_iso(forecast_generated_at)
+        if forecast_generated_at is not None
+        else None
+    )
+
     with closing(_connect(db_path)) as conn, conn:
         cursor = conn.execute(
             "INSERT INTO poll_runs (source_type, lat, lon, retrieved_at,"
             " forecast_generated_at, grid_ref, payload_hash, raw_payload)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (source_type, lat, lon, retrieved_at, forecast_generated_at,
-             grid_ref, payload_hash, raw_payload),
+            (
+                source_type,
+                lat,
+                lon,
+                retrieved_at_utc,
+                forecast_generated_at_utc,
+                grid_ref,
+                payload_hash,
+                raw_payload,
+            ),
         )
         return cursor.lastrowid
 
 
 def insert_forecasts(db_path: str, rows: list[tuple]) -> None:
     """Insert (run_id, lat, lon, target_hour, lead_time_hours, temperature, unit) rows."""
+    normalized_rows = [
+        (
+            run_id,
+            lat,
+            lon,
+            _canonical_utc_iso(target_hour),
+            lead_time_hours,
+            temperature,
+            unit,
+        )
+        for run_id, lat, lon, target_hour, lead_time_hours, temperature, unit in rows
+    ]
     with closing(_connect(db_path)) as conn, conn:
         conn.executemany(
             "INSERT INTO forecasts (run_id, lat, lon, target_hour,"
             " lead_time_hours, temperature, unit)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            rows,
+            normalized_rows,
         )
 
 
-def query_extremes(db_path: str, lat: float, lon: float, target_hour: str) -> dict:
+def query_extremes(
+    db_path: str, lat: float, lon: float, target_hour: datetime | str
+) -> dict:
     """Min/max recorded forecast for a location and target hour.
 
     Min/max are computed over every stored snapshot; repeated polls of an
@@ -87,6 +134,7 @@ def query_extremes(db_path: str, lat: float, lon: float, target_hour: str) -> di
     using the payload hash as the dedupe key for sources that don't expose a
     generation timestamp.
     """
+    target_hour_utc = _canonical_utc_iso(target_hour)
     with closing(_connect(db_path)) as conn:
         highest, lowest, polls, samples, unit = conn.execute(
             """
@@ -100,7 +148,7 @@ def query_extremes(db_path: str, lat: float, lon: float, target_hour: str) -> di
             JOIN poll_runs r ON r.run_id = f.run_id
             WHERE f.lat = ? AND f.lon = ? AND f.target_hour = ?
             """,
-            (lat, lon, target_hour),
+            (lat, lon, target_hour_utc),
         ).fetchone()
     return {
         "highest": highest,
@@ -109,22 +157,3 @@ def query_extremes(db_path: str, lat: float, lon: float, target_hour: str) -> di
         "samples": samples,
         "unit": unit,
     }
-
-
-def prune_older_than(db_path: str, cutoff_retrieved_at: str) -> int:
-    """Delete poll runs (and their forecast rows) retrieved before the cutoff.
-
-    Freed SQLite pages are reused by later inserts, so the database file
-    plateaus rather than shrinking -- which is all we need for bounded storage.
-    """
-    with closing(_connect(db_path)) as conn, conn:
-        conn.execute(
-            "DELETE FROM forecasts WHERE run_id IN"
-            " (SELECT run_id FROM poll_runs WHERE retrieved_at < ?)",
-            (cutoff_retrieved_at,),
-        )
-        cursor = conn.execute(
-            "DELETE FROM poll_runs WHERE retrieved_at < ?",
-            (cutoff_retrieved_at,),
-        )
-        return cursor.rowcount

@@ -7,7 +7,6 @@ services:
       - ./data:/app/data
     environment:
       POLL_INTERVAL_MINUTES: ${POLL_INTERVAL_MINUTES:-60}
-      RETENTION_DAYS: ${RETENTION_DAYS:-30}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]

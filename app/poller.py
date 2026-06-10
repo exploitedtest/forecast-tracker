@@ -3,7 +3,7 @@ import gzip
 import hashlib
 import logging
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from . import db
 from .config import Settings
@@ -71,12 +71,6 @@ async def poll_once(settings: Settings, client: NWSClient) -> int:
             )
         )
     db.insert_forecasts(settings.db_path, rows)
-
-    if settings.retention_days > 0:
-        cutoff = retrieved_at - timedelta(days=settings.retention_days)
-        pruned = db.prune_older_than(settings.db_path, cutoff.isoformat())
-        if pruned:
-            log.info("Pruned %d poll runs older than %d days", pruned, settings.retention_days)
 
     return len(rows)
 

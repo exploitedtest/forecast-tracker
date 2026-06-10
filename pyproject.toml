@@ -1,0 +1,15 @@
+[project]
+name = "forecast-tracker"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.12",
+    "uvicorn==0.34.0",
+    "httpx==0.28.1",
+    "tenacity==9.1.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
