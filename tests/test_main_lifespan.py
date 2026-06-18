@@ -5,7 +5,7 @@ import pytest
 from fastapi import FastAPI
 
 from app import main
-from app.config import Settings
+from app.config import Location, Settings
 
 
 @pytest.fixture
@@ -16,18 +16,20 @@ def anyio_backend():
 @pytest.mark.anyio
 async def test_lifespan_awaits_cancelled_poll_task_on_exception(monkeypatch, tmp_path):
     settings = Settings(
-        lat=39.7456,
-        lon=-97.0892,
+        locations=(Location(39.7456, -97.0892),),
         poll_interval_minutes=60,
         db_path=str(tmp_path / "test.db"),
     )
-    monkeypatch.setattr(main, "load_settings", lambda: settings)
+    monkeypatch.setattr(main, "bootstrap_settings", lambda: settings)
     monkeypatch.setattr(main.db, "init_db", lambda db_path: None)
+    # Don't touch disk for the grid cache / event store in this lifecycle test.
+    monkeypatch.setattr(main.db.GridCache, "load", lambda self: self)
+    monkeypatch.setattr(main.events, "EventWriter", lambda *a, **k: object())
 
     started = asyncio.Event()
     cleaned_up = asyncio.Event()
 
-    async def fake_poll_forever(settings):
+    async def fake_run_scheduler(config, grid_cache, event_writer):
         started.set()
         try:
             await asyncio.Event().wait()  # block until cancelled
@@ -38,7 +40,7 @@ async def test_lifespan_awaits_cancelled_poll_task_on_exception(monkeypatch, tmp
             # here: a pending cancellation re-raises at the next await.)
             cleaned_up.set()
 
-    monkeypatch.setattr(main.poller, "poll_forever", fake_poll_forever)
+    monkeypatch.setattr(main.scheduler, "run_scheduler", fake_run_scheduler)
 
     class AppExploded(Exception):
         pass

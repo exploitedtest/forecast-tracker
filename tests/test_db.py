@@ -1,260 +1,152 @@
-"""Verify DB storage invariants and the extremes query."""
+"""Verify v2 summary projection: counts, dedupe, idempotency, epoch storage."""
 import sqlite3
-from datetime import datetime
+import time
 
 import pytest
 
 from app import db
 
+LAT, LON = 39.7456, -97.0892
+HOUR = "2026-06-10T18:00:00+00:00"
 
-def _insert_run(db_path, generated_at, retrieved_at, temp, payload=b"x"):
-    run_id = db.insert_poll_run(
-        db_path,
+
+def _obs(event_id, *, gen, temp, retrieved=None, target=HOUR, unit="F",
+         status="ok", payload_hash=None):
+    return db.Observation(
+        event_id=event_id,
         source_type="nws_hourly_forecast",
-        lat=39.7456,
-        lon=-97.0892,
-        retrieved_at=retrieved_at,
-        forecast_generated_at=generated_at,
+        lat=LAT,
+        lon=LON,
+        retrieved_at=retrieved or gen or "2026-06-09T00:00:00+00:00",
+        forecast_generated_at=gen,
         grid_ref="TOP/32,81",
-        payload_hash=str(hash(payload)),
-        raw_payload=payload,
-    )
-    db.insert_forecasts(
-        db_path,
-        [
-            (
-                run_id,
-                39.7456,
-                -97.0892,
-                "2026-06-10T18:00:00+00:00",
-                "2026-06-10T18:00:00+00:00",
-                30.0,
-                temp,
-                "F",
-            )
-        ],
+        payload_hash=payload_hash or event_id,
+        raw_payload_ref=f"chunk#{event_id}",
+        status=status,
+        error=None if status == "ok" else "boom",
+        forecast_rows=[(target, temp, unit)] if status == "ok" else [],
     )
 
 
-def test_extremes_counts_polls_and_distinct_generations(tmp_path):
-    db_path = str(tmp_path / "test.db")
+def _project(db_path, *obs):
+    return db.project_observations(db_path, list(obs))
+
+
+def test_poll_count_rises_per_poll_sample_count_per_generation(tmp_path):
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
 
-    # Two polls observed the same provider generation (no NWS update between
-    # polls), a third observed a new generation with a revised temperature.
-    _insert_run(
-        db_path, "2026-06-09T00:00:00+00:00", "2026-06-09T00:00:00+00:00", 80.0
-    )
-    _insert_run(
-        db_path, "2026-06-09T00:00:00+00:00", "2026-06-09T01:00:00+00:00", 80.0
-    )
-    _insert_run(
-        db_path, "2026-06-09T02:00:00+00:00", "2026-06-09T02:00:00+00:00", 84.0
-    )
+    # Two polls of the SAME generation, then a third with a NEW generation.
+    _project(db_path, _obs("e1", gen="2026-06-09T00:00:00+00:00", temp=80.0))
+    _project(db_path, _obs("e2", gen="2026-06-09T00:00:00+00:00", temp=80.0))
+    _project(db_path, _obs("e3", gen="2026-06-09T02:00:00+00:00", temp=84.0))
 
-    result = db.query_extremes(
-        db_path, 39.7456, -97.0892, "2026-06-10T18:00:00+00:00"
-    )
-    assert result["polls"] == 3
-    assert result["samples"] == 2  # distinct forecast generations
+    result = db.query_extremes(db_path, LAT, LON, HOUR)
+    assert result["polls"] == 3        # one per poll
+    assert result["samples"] == 2      # distinct generations
     assert (result["lowest"], result["highest"]) == (80.0, 84.0)
+    assert result["unit"] == "F"
 
 
 def test_missing_data_returns_zero_counts(tmp_path):
-    db_path = str(tmp_path / "test.db")
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
-    result = db.query_extremes(
-        db_path, 39.7456, -97.0892, "2030-01-01T05:00:00+00:00"
-    )
+    result = db.query_extremes(db_path, LAT, LON, "2030-01-01T05:00:00+00:00")
     assert result["polls"] == 0
     assert result["samples"] == 0
     assert result["highest"] is None
 
 
-def test_poll_run_timestamps_are_stored_as_canonical_utc(tmp_path):
-    db_path = str(tmp_path / "test.db")
+def test_duplicate_event_id_is_idempotent(tmp_path):
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
 
-    run_id = db.insert_poll_run(
-        db_path,
-        source_type="nws_hourly_forecast",
-        lat=39.7456,
-        lon=-97.0892,
-        retrieved_at="2026-06-09T23:59:59Z",
-        forecast_generated_at="2026-06-09T20:30:15-04:00",
-        grid_ref="TOP/32,81",
-        payload_hash="abc",
-        raw_payload=b"x",
-    )
+    first = _project(db_path, _obs("dup", gen="2026-06-09T00:00:00+00:00", temp=80.0))
+    second = _project(db_path, _obs("dup", gen="2026-06-09T00:00:00+00:00", temp=80.0))
+
+    assert first == (1, 0)
+    assert second == (0, 1)            # inserted 0, skipped 1
+    result = db.query_extremes(db_path, LAT, LON, HOUR)
+    assert result["polls"] == 1        # not double-counted
+
+
+def test_failed_poll_recorded_without_stats(tmp_path):
+    db_path = str(tmp_path / "f.db")
+    db.init_db(db_path)
+
+    _project(db_path, _obs("err1", gen=None, temp=None, status="error"))
 
     with sqlite3.connect(db_path) as conn:
-        retrieved_at, forecast_generated_at = conn.execute(
-            """
-            SELECT retrieved_at, forecast_generated_at
-            FROM poll_runs
-            WHERE run_id = ?
-            """,
-            (run_id,),
-        ).fetchone()
-
-    assert retrieved_at == "2026-06-09T23:59:59+00:00"
-    assert forecast_generated_at == "2026-06-10T00:30:15+00:00"
+        status = conn.execute("SELECT status FROM poll_runs").fetchone()[0]
+        stats = conn.execute("SELECT COUNT(*) FROM forecast_hour_stats").fetchone()[0]
+    assert status == "error"
+    assert stats == 0
 
 
-def test_offset_target_hour_can_be_queried_with_equivalent_utc(tmp_path):
-    db_path = str(tmp_path / "test.db")
+def test_timestamps_stored_as_epoch_and_returned_as_iso(tmp_path):
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
 
-    run_id = db.insert_poll_run(
-        db_path,
-        source_type="nws_hourly_forecast",
-        lat=39.7456,
-        lon=-97.0892,
-        retrieved_at="2026-06-09T00:00:00+00:00",
-        forecast_generated_at="2026-06-09T00:00:00+00:00",
-        grid_ref="TOP/32,81",
-        payload_hash="abc",
-        raw_payload=b"x",
-    )
-    db.insert_forecasts(
-        db_path,
-        [
-            (
-                run_id,
-                39.7456,
-                -97.0892,
-                "2026-06-10T13:00:00-05:00",
-                "2026-06-10T13:00:00-05:00",
-                30.0,
-                82.0,
-                "F",
-            )
-        ],
-    )
+    _project(db_path, _obs("e1", gen="2026-06-09T20:30:15-04:00",
+                           retrieved="2026-06-09T23:59:59Z", temp=70.0))
 
-    result = db.query_extremes(
-        db_path, 39.7456, -97.0892, "2026-06-10T18:00:00Z"
-    )
+    with sqlite3.connect(db_path) as conn:
+        retrieved_at, generated_at = conn.execute(
+            "SELECT retrieved_at, forecast_generated_at FROM poll_runs"
+        ).fetchone()
+    assert isinstance(retrieved_at, int)          # epoch storage
+    assert db._epoch_to_iso(retrieved_at) == "2026-06-09T23:59:59+00:00"
+    assert db._epoch_to_iso(generated_at) == "2026-06-10T00:30:15+00:00"
+    # latest_retrieved_at converts back to canonical ISO for scheduler resume.
+    assert db.latest_retrieved_at(db_path, LAT, LON) == "2026-06-09T23:59:59+00:00"
+
+
+def test_offset_target_hour_queried_with_equivalent_utc(tmp_path):
+    db_path = str(tmp_path / "f.db")
+    db.init_db(db_path)
+    _project(db_path, _obs("e1", gen="2026-06-09T00:00:00+00:00", temp=82.0,
+                           target="2026-06-10T13:00:00-05:00"))
+    result = db.query_extremes(db_path, LAT, LON, "2026-06-10T18:00:00Z")
     assert result["polls"] == 1
     assert (result["lowest"], result["highest"]) == (82.0, 82.0)
 
 
 def test_naive_timestamps_raise_value_error(tmp_path):
-    db_path = str(tmp_path / "test.db")
+    from datetime import datetime
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
-
     with pytest.raises(ValueError):
-        db.insert_poll_run(
-            db_path,
-            source_type="nws_hourly_forecast",
-            lat=39.7456,
-            lon=-97.0892,
-            retrieved_at=datetime(2026, 6, 9, 0, 0, 0),
-            forecast_generated_at=None,
-            grid_ref="TOP/32,81",
-            payload_hash="abc",
-            raw_payload=b"x",
-        )
-
-    run_id = db.insert_poll_run(
-        db_path,
-        source_type="nws_hourly_forecast",
-        lat=39.7456,
-        lon=-97.0892,
-        retrieved_at="2026-06-09T00:00:00+00:00",
-        forecast_generated_at=None,
-        grid_ref="TOP/32,81",
-        payload_hash="abc",
-        raw_payload=b"x",
-    )
-
+        _project(db_path, db.Observation(
+            event_id="e", source_type="s", lat=LAT, lon=LON,
+            retrieved_at=datetime(2026, 6, 9), forecast_generated_at=None,
+            grid_ref=None, payload_hash="h", raw_payload_ref=None,
+            status="ok", error=None, forecast_rows=[]))
     with pytest.raises(ValueError):
-        db.insert_forecasts(
-            db_path,
-            [
-                (
-                    run_id,
-                    39.7456,
-                    -97.0892,
-                    "2026-06-10T18:00:00",
-                    "2026-06-10T18:00:00",
-                    30.0,
-                    82.0,
-                    "F",
-                )
-            ],
-        )
-
-    with pytest.raises(ValueError):
-        db.query_extremes(db_path, 39.7456, -97.0892, "2026-06-10T18:00:00")
+        db.query_extremes(db_path, LAT, LON, "2026-06-10T18:00:00")
 
 
-def test_partial_period_keeps_exact_start_and_floored_bucket(tmp_path):
-    db_path = str(tmp_path / "test.db")
-    db.init_db(db_path)
-
-    run_id = db.insert_poll_run(
-        db_path,
-        source_type="nws_hourly_forecast",
-        lat=39.7456,
-        lon=-97.0892,
-        retrieved_at="2026-06-10T18:40:00+00:00",
-        forecast_generated_at="2026-06-10T18:35:00+00:00",
-        grid_ref="TOP/32,81",
-        payload_hash="abc",
-        raw_payload=b"x",
-    )
-    # A partial first period: starts mid-hour, filed under the containing hour.
-    db.insert_forecasts(
-        db_path,
-        [
-            (
-                run_id,
-                39.7456,
-                -97.0892,
-                "2026-06-10T18:00:00+00:00",
-                "2026-06-10T13:40:00-05:00",  # offset form of 18:40 UTC
-                0.08,
-                75.0,
-                "F",
-            )
-        ],
-    )
-
+def test_init_db_refuses_incompatible_existing_database(tmp_path):
+    db_path = str(tmp_path / "old.db")
+    # Simulate a pre-v2 DB: a table exists but user_version is still 0.
     with sqlite3.connect(db_path) as conn:
-        target_hour, period_start = conn.execute(
-            "SELECT target_hour, period_start FROM forecasts WHERE run_id = ?",
-            (run_id,),
-        ).fetchone()
-
-    assert target_hour == "2026-06-10T18:00:00+00:00"
-    assert period_start == "2026-06-10T18:40:00+00:00"  # canonical UTC, full precision
-
-    # Partial periods are identifiable in SQL without touching raw payloads.
-    with sqlite3.connect(db_path) as conn:
-        (partial_count,) = conn.execute(
-            "SELECT COUNT(*) FROM forecasts WHERE period_start != target_hour"
-        ).fetchone()
-    assert partial_count == 1
+        conn.execute("CREATE TABLE poll_runs (x)")
+    with pytest.raises(db.SchemaVersionError):
+        db.init_db(db_path)
 
 
-def test_forecast_run_id_enforces_foreign_key(tmp_path):
-    db_path = str(tmp_path / "test.db")
+def test_grid_cache_persists_and_reloads(tmp_path):
+    db_path = str(tmp_path / "f.db")
     db.init_db(db_path)
+    db.GridCache(db_path).put(
+        db.GridMapping("39.7456,-97.0892", "https://x/forecast/hourly", "TOP/32,81", 1000.0)
+    )
+    mapping = db.GridCache(db_path).load().get("39.7456,-97.0892")
+    assert mapping is not None
+    assert mapping.grid_ref == "TOP/32,81"
 
-    with pytest.raises(sqlite3.IntegrityError):
-        db.insert_forecasts(
-            db_path,
-            [
-                (
-                    999,
-                    39.7456,
-                    -97.0892,
-                    "2026-06-10T18:00:00+00:00",
-                    "2026-06-10T18:00:00+00:00",
-                    30.0,
-                    82.0,
-                    "F",
-                )
-            ],
-        )
+
+def test_grid_mapping_freshness_uses_ttl():
+    mapping = db.GridMapping("k", "u", "g", resolved_at=1000.0)
+    assert mapping.is_fresh(100, now=1050.0) is True
+    assert mapping.is_fresh(100, now=1200.0) is False
+    assert db.GridMapping("k", "u", "g", time.time()).is_fresh(60) is True

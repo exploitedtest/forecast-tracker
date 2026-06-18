@@ -1,0 +1,419 @@
+{
+  "info": {
+    "_postman_id": "7f2ec686-0e9c-4c41-8eb2-5fd82d0b1e5a",
+    "name": "Forecast Tracker API",
+    "description": "Postman collection for demoing the Forecast Tracker API. Start the app with `uv run uvicorn app.main:app --host 127.0.0.1 --port 8000` or `docker compose up --build`. The forecast extremes endpoint reads recorded SQLite history only; if the demo database changes, update the `demoDate` and `demoHour` collection variables to a target hour that exists in `data/forecasts.db`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "description": "Small liveness check used by the Docker healthcheck and by quick demo smoke tests.",
+      "item": [
+        {
+          "name": "Health check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"response says ok\", function () {",
+                  "  pm.expect(pm.response.json()).to.eql({ status: \"ok\" });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Returns `{ \"status\": \"ok\" }` when the API process is running."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Forecast Extremes",
+      "description": "Requests for `GET /forecasts/extremes`, the main API surface. It returns min/max recorded temperatures for a tracked location and UTC date/hour across stored poll snapshots.",
+      "item": [
+        {
+          "name": "Recorded extremes - 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "const expectedTargetHour = `${pm.collectionVariables.get(\"demoDate\")}T${String(pm.collectionVariables.get(\"demoHour\")).padStart(2, \"0\")}:00:00+00:00`;",
+                  "",
+                  "pm.test(\"status is 200\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"response is for the tracked location and target hour\", function () {",
+                  "  pm.expect(body.location.lat).to.eql(Number(pm.collectionVariables.get(\"trackedLat\")));",
+                  "  pm.expect(body.location.lon).to.eql(Number(pm.collectionVariables.get(\"trackedLon\")));",
+                  "  pm.expect(body.target_hour_utc).to.eql(expectedTargetHour);",
+                  "});",
+                  "",
+                  "pm.test(\"response includes extremes and sample counts\", function () {",
+                  "  pm.expect(body.lowest).to.be.a(\"number\");",
+                  "  pm.expect(body.highest).to.be.a(\"number\");",
+                  "  pm.expect(body.highest).to.be.at.least(body.lowest);",
+                  "  pm.expect(body.unit).to.be.a(\"string\");",
+                  "  pm.expect(body.polls).to.be.a(\"number\").and.to.be.above(0);",
+                  "  pm.expect(body.samples).to.be.a(\"number\").and.to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/forecasts/extremes?lat={{trackedLat}}&lon={{trackedLon}}&date={{demoDate}}&hour={{demoHour}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "forecasts",
+                "extremes"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "{{trackedLat}}",
+                  "description": "Tracked latitude from config.json."
+                },
+                {
+                  "key": "lon",
+                  "value": "{{trackedLon}}",
+                  "description": "Tracked longitude from config.json."
+                },
+                {
+                  "key": "date",
+                  "value": "{{demoDate}}",
+                  "description": "UTC date for the target forecast hour."
+                },
+                {
+                  "key": "hour",
+                  "value": "{{demoHour}}",
+                  "description": "UTC hour, 0 through 23."
+                }
+              ]
+            },
+            "description": "Happy-path request. With the current checked-in local demo database, the default variables target a recorded forecast hour."
+          },
+          "response": []
+        },
+        {
+          "name": "No recorded data - 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 404\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "});",
+                  "",
+                  "pm.test(\"response explains that no history was recorded\", function () {",
+                  "  pm.expect(pm.response.json().detail).to.include(\"No recorded forecasts\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/forecasts/extremes?lat={{trackedLat}}&lon={{trackedLon}}&date=2030-01-01&hour=5",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "forecasts",
+                "extremes"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "{{trackedLat}}"
+                },
+                {
+                  "key": "lon",
+                  "value": "{{trackedLon}}"
+                },
+                {
+                  "key": "date",
+                  "value": "2030-01-01"
+                },
+                {
+                  "key": "hour",
+                  "value": "5"
+                }
+              ]
+            },
+            "description": "Valid tracked location and valid date/hour, but no stored snapshot covers that target hour."
+          },
+          "response": []
+        },
+        {
+          "name": "Unsupported location - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 400\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "",
+                  "pm.test(\"response explains the single tracked location\", function () {",
+                  "  pm.expect(pm.response.json().detail).to.include(\"only tracks location\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/forecasts/extremes?lat=40.0000&lon={{trackedLon}}&date={{demoDate}}&hour={{demoHour}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "forecasts",
+                "extremes"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "40.0000",
+                  "description": "Deliberately different from the configured tracked latitude."
+                },
+                {
+                  "key": "lon",
+                  "value": "{{trackedLon}}"
+                },
+                {
+                  "key": "date",
+                  "value": "{{demoDate}}"
+                },
+                {
+                  "key": "hour",
+                  "value": "{{demoHour}}"
+                }
+              ]
+            },
+            "description": "The app is configured to track one location. A numeric but different location returns a 400."
+          },
+          "response": []
+        },
+        {
+          "name": "Invalid coordinates - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 400\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "",
+                  "pm.test(\"response explains numeric coordinates are required\", function () {",
+                  "  pm.expect(pm.response.json().detail).to.include(\"numeric\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/forecasts/extremes?lat=north&lon=a-bit-west&date={{demoDate}}&hour={{demoHour}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "forecasts",
+                "extremes"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "north"
+                },
+                {
+                  "key": "lon",
+                  "value": "a-bit-west"
+                },
+                {
+                  "key": "date",
+                  "value": "{{demoDate}}"
+                },
+                {
+                  "key": "hour",
+                  "value": "{{demoHour}}"
+                }
+              ]
+            },
+            "description": "Coordinates must be numeric strings. This exercises the app's explicit coordinate validation branch."
+          },
+          "response": []
+        },
+        {
+          "name": "Invalid hour - 422",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 422\", function () {",
+                  "  pm.response.to.have.status(422);",
+                  "});",
+                  "",
+                  "pm.test(\"response includes FastAPI validation details\", function () {",
+                  "  pm.expect(pm.response.json().detail).to.be.an(\"array\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/forecasts/extremes?lat={{trackedLat}}&lon={{trackedLon}}&date={{demoDate}}&hour=24",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "forecasts",
+                "extremes"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "{{trackedLat}}"
+                },
+                {
+                  "key": "lon",
+                  "value": "{{trackedLon}}"
+                },
+                {
+                  "key": "date",
+                  "value": "{{demoDate}}"
+                },
+                {
+                  "key": "hour",
+                  "value": "24",
+                  "description": "Invalid because the API accepts UTC hours 0 through 23."
+                }
+              ]
+            },
+            "description": "FastAPI request validation rejects an hour outside the allowed range."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "API Metadata",
+      "description": "Generated FastAPI metadata useful for proving the public contract during a demo.",
+      "item": [
+        {
+          "name": "OpenAPI schema",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "",
+                  "pm.test(\"status is 200\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"schema describes Forecast Tracker\", function () {",
+                  "  pm.expect(body.info.title).to.eql(\"Forecast Tracker\");",
+                  "  pm.expect(body.paths).to.have.property(\"/health\");",
+                  "  pm.expect(body.paths).to.have.property(\"/forecasts/extremes\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/openapi.json",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openapi.json"
+              ]
+            },
+            "description": "Fetches FastAPI's generated OpenAPI document."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "trackedLat",
+      "value": "39.7456",
+      "type": "string"
+    },
+    {
+      "key": "trackedLon",
+      "value": "-97.0892",
+      "type": "string"
+    },
+    {
+      "key": "demoDate",
+      "value": "2026-06-13",
+      "type": "string"
+    },
+    {
+      "key": "demoHour",
+      "value": "17",
+      "type": "string"
+    }
+  ]
+}

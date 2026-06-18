@@ -1,0 +1,26 @@
+$kind: http-example
+name: 404 Not Found - No Data
+request:
+  method: GET
+  url: '{{baseUrl}}/forecasts/extremes'
+  queryParams:
+    - key: lat
+      value: '39.7456'
+    - key: lon
+      value: '-97.0892'
+    - key: date
+      value: '2030-01-01'
+    - key: hour
+      value: '5'
+response:
+  statusCode: 404
+  statusText: Not Found
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "detail": "No recorded forecasts for that date and hour"
+      }

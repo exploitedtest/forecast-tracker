@@ -1,0 +1,19 @@
+$kind: collection
+name: Forecast Tracker
+description: |-
+  API collection for the Forecast Tracker service — a FastAPI app that polls
+  the National Weather Service (NWS) hourly forecast for a configured location
+  and stores snapshots in SQLite.
+
+  **Base URL:** `{{baseUrl}}`
+
+  **Tracked location (default config):**
+  - lat: `{{lat}}`
+  - lon: `{{lon}}`
+variables:
+  - key: baseUrl
+    value: 'http://localhost:8000'
+  - key: lat
+    value: '39.7456'
+  - key: lon
+    value: '-97.0892'

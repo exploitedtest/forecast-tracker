@@ -1,7 +1,13 @@
 {
-  "location": {
-    "lat": "39.7456",
-    "lon": "-97.0892"
-  },
-  "poll_interval_minutes": 60
+  "poll_interval_minutes": 60,
+  "locations": [
+    {
+      "lat": "39.7456",
+      "lon": "-97.0892"
+    },
+    {
+      "lat": "40.7128",
+      "lon": "-74.0060"
+    }
+  ]
 }
