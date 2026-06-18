@@ -4,16 +4,45 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      # ./data holds the SQLite DB *and* the event store (EVENT_DIR=data/events),
+      # so the poller and projector share raw events + projected SQL through it.
       - ./data:/app/data
+      # Bind-mount the config so locations can be edited on the host and picked
+      # up by the running server (the scheduler reloads it each cycle). The image
+      # ships a default config.json, which this overlays.
+      - ./config.json:/app/config.json:ro
     environment:
       POLL_INTERVAL_MINUTES: ${POLL_INTERVAL_MINUTES:-60}
       NWS_USER_AGENT_EMAIL: ${NWS_USER_AGENT_EMAIL:-}
+      NWS_REQUESTS_PER_SECOND: ${NWS_REQUESTS_PER_SECOND:-4}
+      MAX_OUTSTANDING_NWS_REQUESTS: ${MAX_OUTSTANDING_NWS_REQUESTS:-32}
+      POINTS_REFRESH_HOURS: ${POINTS_REFRESH_HOURS:-24}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 60s
       timeout: 5s
       retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Separate process: drains the event store into SQL on its own cadence, so the
+  # heavy write load never touches the fetch hot path. Same image, shared volume.
+  forecast-projector:
+    build: .
+    command: ["python", "-m", "app.projector", "--loop"]
+    volumes:
+      - ./data:/app/data
+      - ./config.json:/app/config.json:ro
+    environment:
+      PROJECTOR_INTERVAL_SECONDS: ${PROJECTOR_INTERVAL_SECONDS:-60}
+      PROJECTOR_BATCH_SIZE: ${PROJECTOR_BATCH_SIZE:-5000}
+    restart: unless-stopped
+    depends_on:
+      - forecast-tracker
     logging:
       driver: json-file
       options:

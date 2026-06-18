@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db
-from app.config import Settings
+from app.config import LiveConfig, Location, Settings
 from app.main import app
 
 LAT, LON = 39.7456, -97.0892
@@ -17,32 +17,34 @@ def client(tmp_path):
     never runs; app.state is populated directly instead.
     """
     settings = Settings(
-        lat=LAT,
-        lon=LON,
+        locations=(Location(LAT, LON),),
         poll_interval_minutes=60,
         db_path=str(tmp_path / "test.db"),
     )
     db.init_db(settings.db_path)
-    app.state.settings = settings
+    app.state.config = LiveConfig(settings)
     return TestClient(app)
 
 
 def _store_forecast(db_path, temp):
-    run_id = db.insert_poll_run(
+    db.project_observations(
         db_path,
-        source_type="nws_hourly_forecast",
-        lat=LAT,
-        lon=LON,
-        retrieved_at="2026-06-09T00:00:00+00:00",
-        forecast_generated_at="2026-06-09T00:00:00+00:00",
-        grid_ref="TOP/32,81",
-        payload_hash=f"hash-{temp}",
-        raw_payload=b"x",
-    )
-    db.insert_forecasts(
-        db_path,
-        [(run_id, LAT, LON, "2026-06-10T18:00:00+00:00",
-          "2026-06-10T18:00:00+00:00", 42.0, temp, "F")],
+        [
+            db.Observation(
+                event_id=f"event-{temp}",
+                source_type="nws_hourly_forecast",
+                lat=LAT,
+                lon=LON,
+                retrieved_at="2026-06-09T00:00:00+00:00",
+                forecast_generated_at="2026-06-09T00:00:00+00:00",
+                grid_ref="TOP/32,81",
+                payload_hash=f"hash-{temp}",
+                raw_payload_ref=f"chunk#{temp}",
+                status="ok",
+                error=None,
+                forecast_rows=[("2026-06-10T18:00:00+00:00", temp, "F")],
+            )
+        ],
     )
 
 
@@ -61,7 +63,7 @@ def test_untracked_location_returns_400(client):
         params={"lat": "40.0000", "lon": "-97.0892", "date": "2026-06-10", "hour": 18},
     )
     assert resp.status_code == 400
-    assert "only tracks" in resp.json()["detail"]
+    assert "does not track" in resp.json()["detail"]
 
 
 def test_no_recorded_data_returns_404(client):
@@ -86,8 +88,28 @@ def test_invalid_hour_and_date_are_rejected_by_validation(client):
     assert resp.status_code == 422
 
 
+def test_second_tracked_location_is_queryable(tmp_path):
+    """A multi-location config exposes every configured location, not just the
+    first."""
+    settings = Settings(
+        locations=(Location(LAT, LON), Location(40.7128, -74.0060)),
+        poll_interval_minutes=60,
+        db_path=str(tmp_path / "multi.db"),
+    )
+    db.init_db(settings.db_path)
+    app.state.config = LiveConfig(settings)
+    client = TestClient(app)
+
+    # The second location is tracked: a query for it is not a 400.
+    resp = client.get(
+        "/forecasts/extremes",
+        params={"lat": "40.7128", "lon": "-74.0060", "date": "2030-01-01", "hour": 5},
+    )
+    assert resp.status_code == 404  # tracked, just no data yet
+
+
 def test_recorded_extremes_return_200(client):
-    db_path = app.state.settings.db_path
+    db_path = app.state.config.settings.db_path
     _store_forecast(db_path, 80.0)
     _store_forecast(db_path, 84.0)
 

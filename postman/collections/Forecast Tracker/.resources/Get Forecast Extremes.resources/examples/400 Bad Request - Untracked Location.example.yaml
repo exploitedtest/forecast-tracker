@@ -1,0 +1,26 @@
+$kind: http-example
+name: 400 Bad Request - Untracked Location
+request:
+  method: GET
+  url: '{{baseUrl}}/forecasts/extremes'
+  queryParams:
+    - key: lat
+      value: '40.0000'
+    - key: lon
+      value: '-97.0892'
+    - key: date
+      value: '2026-06-10'
+    - key: hour
+      value: '18'
+response:
+  statusCode: 400
+  statusText: Bad Request
+  headers:
+    - key: Content-Type
+      value: application/json
+  body:
+    type: json
+    content: |-
+      {
+        "detail": "This service only tracks location (39.7456, -97.0892)"
+      }

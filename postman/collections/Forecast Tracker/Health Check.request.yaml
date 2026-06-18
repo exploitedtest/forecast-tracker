@@ -1,0 +1,9 @@
+$kind: http-request
+name: Health Check
+method: GET
+url: '{{baseUrl}}/health'
+description: |-
+  Returns `{"status": "ok"}` when the service is running.
+  Use this to verify the server is up before making other requests.
+order: 1000
+examples: './.resources/Health Check.resources/examples'

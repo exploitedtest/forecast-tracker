@@ -1,4 +1,4 @@
-"""FastAPI app: query API plus the background poller's lifecycle."""
+"""FastAPI app: query API plus the background scheduler's lifecycle."""
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
@@ -6,8 +6,8 @@ from datetime import date, datetime, timezone
 
 from fastapi import FastAPI, HTTPException, Query
 
-from . import db, poller
-from .config import load_settings, normalize_coord
+from . import db, events, scheduler
+from .config import LiveConfig, Location, bootstrap_settings, normalize_coord
 
 logging.basicConfig(
     level=logging.INFO,
@@ -17,11 +17,23 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    settings = load_settings()
+    # bootstrap_settings never raises: an invalid config logs a warning and
+    # boots with no locations rather than crashing the server. The scheduler's
+    # reload loop picks the config up once the file is valid.
+    settings = bootstrap_settings()
     db.init_db(settings.db_path)
-    app.state.settings = settings
+    config = LiveConfig(settings)
+    app.state.config = config
 
-    poll_task = asyncio.create_task(poller.poll_forever(settings))
+    grid_cache = db.GridCache(settings.db_path).load()
+    event_writer = events.EventWriter(
+        settings.event_dir,
+        max_records=settings.event_chunk_max_records,
+        max_seconds=settings.event_chunk_max_seconds,
+    )
+    poll_task = asyncio.create_task(
+        scheduler.run_scheduler(config, grid_cache, event_writer)
+    )
     try:
         yield
     finally:
@@ -48,22 +60,30 @@ async def forecast_extremes(
     """Return the highest and lowest recorded forecast temperature for the
     given location at the given UTC date and hour, across all snapshots
     recorded so far."""
-    settings = app.state.settings
+    settings = app.state.config.settings
 
     try:
-        req_lat = normalize_coord(lat)
-        req_lon = normalize_coord(lon)
+        req = Location(normalize_coord(lat), normalize_coord(lon))
     except ValueError:
         raise HTTPException(status_code=400, detail="lat and lon must be numeric")
 
-    if (req_lat, req_lon) != (settings.lat, settings.lon):
+    if not settings.locations:
+        raise HTTPException(
+            status_code=503,
+            detail="No locations are configured yet; check the server config",
+        )
+    if req not in set(settings.locations):
+        # Don't enumerate the tracked set -- it can be 10k locations long.
         raise HTTPException(
             status_code=400,
-            detail=f"This service only tracks location ({settings.lat}, {settings.lon})",
+            detail=(
+                f"This service does not track ({req.lat}, {req.lon}); "
+                f"{len(settings.locations)} location(s) are tracked"
+            ),
         )
 
     target_hour = datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc).isoformat()
-    result = db.query_extremes(settings.db_path, req_lat, req_lon, target_hour)
+    result = db.query_extremes(settings.db_path, req.lat, req.lon, target_hour)
 
     if result["samples"] == 0:
         raise HTTPException(
@@ -72,7 +92,7 @@ async def forecast_extremes(
         )
 
     return {
-        "location": {"lat": req_lat, "lon": req_lon},
+        "location": {"lat": req.lat, "lon": req.lon},
         "target_hour_utc": target_hour,
         "highest": result["highest"],
         "lowest": result["lowest"],

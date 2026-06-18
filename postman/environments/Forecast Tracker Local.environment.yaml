@@ -1,0 +1,14 @@
+name: Forecast Tracker Local
+values:
+  - key: baseUrl
+    value: 'http://localhost:8000'
+    enabled: true
+    type: default
+  - key: lat
+    value: '39.7456'
+    enabled: true
+    type: default
+  - key: lon
+    value: '-97.0892'
+    enabled: true
+    type: default
